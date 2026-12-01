@@ -222,3 +222,10 @@ __marimo__/
 
 # Supabase access tokens (format: supabase/tokens.example.ini)
 /supabase/tokens.ini
+.DS_Store
+
+# Cloudflare API token for aws/setup-web.sh (format: aws/tokens.example.ini)
+/aws/tokens.ini
+
+# Plaid access tokens written by plaid/plaid_td.py
+/plaid/.plaid_tokens.json
