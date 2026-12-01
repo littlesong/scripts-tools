@@ -29,6 +29,7 @@ case "${3:-}" in
         note "region        $SITE_REGION"
         note "subpaths      ${SITE_SUBPATHS:-(none)}"
         note "spa           $SITE_SPA"
+        note "dir index     $SITE_DIRECTORY_INDEX"
         note "stack         $SITE_STACK"
         note "legacy        $SITE_LEGACY"
         note "account       ${SITE_ACCOUNT:-(any)}"

@@ -10,8 +10,8 @@
 #
 # The site is one CloudFormation stack, web-<project>-<env>, in the bucket's
 # region: the S3 bucket, the CloudFront distribution, its origin access
-# control, the bucket policy and, if the site has subpaths, a CloudFront
-# function. Running it again is safe. It compares sites.ini with the stack,
+# control, the bucket policy and, if the site has subpaths or
+# directory_index = yes, CloudFront functions. Running it again is safe. It compares sites.ini with the stack,
 # shows the difference and applies only that, after you confirm. To change a
 # site, edit sites.ini and run it again.
 #

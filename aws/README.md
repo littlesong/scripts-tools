@@ -51,6 +51,7 @@ subpaths = admin29
 | `region` | The bucket's region (default `us-east-1`). The stack goes there too. |
 | `subpaths` | Apps deployed on their own under `/<path>/`, e.g. an admin portal. A publish to the root never deletes them. `setup-web.sh` gives each one a cache behavior that serves `/<path>/index.html` for `/<path>` and `/<path>/`. |
 | `spa` | `yes` serves `/index.html` for paths with no file, for apps with path-based routes. Default `no`. Flutter's default hash URLs don't need it. |
+| `directory_index` | `yes` for sites built as `<path>/index.html` (Astro's `build.format: 'directory'`, Hugo, Jekyll): `/a/` serves `/a/index.html`, and `/a` (no `.` in the last segment) redirects with a 301 to `/a/`, keeping the query string. Can't be combined with `spa`. Default `no`. |
 | `security_headers` | CloudFront's managed security headers (HSTS, nosniff, same-origin framing, referrer policy). Default `yes`. |
 | `certificate` | An ACM certificate ARN in us-east-1. Default: `setup-web.sh` finds or requests one. |
 | `dns` | Where `setup-web.sh` puts the DNS records: `auto` (default; from the zone's nameservers), `cloudflare`, `route53`, or `manual` (printed for you to add). |
@@ -103,6 +104,10 @@ The stack `web-<project>-<env>` holds:
 - **For subpaths:** a CloudFront function and one cache behavior per subpath
   (`/<path>*`). The function runs only on those paths, never on the main app's
   requests.
+- **For `directory_index = yes`:** a CloudFront function on the default cache
+  behavior (viewer request) that adds `index.html` to paths ending in `/` and
+  redirects extensionless paths to the slash URL. Subpath behaviors keep their
+  own function instead.
 
 ### The certificate
 
@@ -168,7 +173,7 @@ rule is gone.
 which is the difference between `sites.ini` and the stack. It shows the change
 set, and applies it only after you confirm (`--yes` skips the question,
 `--plan` stops before it). A resource that would be deleted and recreated is
-called out in yellow. To add a hostname, a subpath or `spa`, edit `sites.ini`
+called out in yellow. To add a hostname, a subpath, `spa` or `directory_index`, edit `sites.ini`
 and run it again. Don't edit the stack's resources in the console: the next
 run puts them back as `sites.ini` describes them.
 
