@@ -11,9 +11,16 @@
 # The site is one CloudFormation stack, web-<project>-<env>, in the bucket's
 # region: the S3 bucket, the CloudFront distribution, its origin access
 # control, the bucket policy and, if the site has subpaths or
-# directory_index = yes, CloudFront functions. Running it again is safe. It compares sites.ini with the stack,
-# shows the difference and applies only that, after you confirm. To change a
-# site, edit sites.ini and run it again.
+# directory_index = yes, CloudFront functions. With error_page set, the
+# distribution answers 404 with that page. With api routes, it also has an
+# origin and an uncached cache behavior per route, and an origin access control
+# for Lambda function URLs. The backends themselves (the Lambda function, its
+# URL and its resource policy) belong to the project, and must exist first: for
+# a route to lambda:<region>:<function>, this looks up the function's URL.
+#
+# Running it again is safe. It compares sites.ini with the stack, shows the
+# difference and applies only that, after you confirm. To change a site, edit
+# sites.ini and run it again.
 #
 # The TLS certificate (ACM, us-east-1) is not part of the stack. The script
 # uses the one named in sites.ini, else an issued certificate that covers every
@@ -229,8 +236,34 @@ if [ "$CERT_STATUS" = PENDING_VALIDATION ]; then
             "again: it picks up this certificate rather than requesting another."
 fi
 
+# ── API backends ────────────────────────────────────────────────────────────
+# Routes to lambda:<region>:<function> need the function's URL, which the
+# project creates. Looked up on every run, so a recreated URL is picked up.
+{
+    printf '{'
+    sep=""
+    for fn in $SITE_API_FUNCTIONS; do
+        fn_region="${fn%%:*}"
+        fn_name="${fn#*:}"
+        if ! out="$(aws lambda get-function-url-config --region "$fn_region" --function-name "$fn_name" \
+                --query '[FunctionUrl, AuthType]' --output text 2>&1)"; then
+            die "Could not find the function URL of Lambda function $fn_name in $fn_region, which an api" \
+                "route in sites.ini uses. The project creates the function and its URL (auth type AWS_IAM)" \
+                "before setup-web.sh routes to it. AWS said: ${out%%$'\n'*}"
+        fi
+        read -r fn_url fn_auth <<<"$out"
+        if [ "$fn_auth" != AWS_IAM ]; then
+            warn "The function URL of $fn_name has auth type $fn_auth: anyone can call it directly, not only" \
+                 "through the site. Use AWS_IAM."
+        fi
+        printf '%s"%s": "%s"' "$sep" "$fn" "$fn_url"
+        sep=", "
+    done
+    printf '}\n'
+} > "$WORK/lambda-urls.json"
+
 # ── Plan ────────────────────────────────────────────────────────────────────
-site_py template "$SITES_INI" "$SITE_PROJECT" "$SITE_ENV" "$CERT" > "$WORK/template.json"
+site_py template "$SITES_INI" "$SITE_PROJECT" "$SITE_ENV" "$CERT" "$WORK/lambda-urls.json" > "$WORK/template.json"
 
 if $NEW_STACK; then TYPE=CREATE; else TYPE=UPDATE; fi
 CHANGE_SET="setup-$(date -u +%Y%m%dT%H%M%SZ)"
@@ -250,6 +283,36 @@ if ! "${CFN[@]}" wait change-set-create-complete --stack-name "$STACK" \
         *) die "CloudFormation could not plan the change: $reason" ;;
     esac
 fi
+
+# What an api route needs from the project, and what it does not get.
+api_notes() {  # <distribution id, or nothing for a new site>
+    [ -n "$SITE_API" ] || return 0
+    step "API routes"
+    while read -r pattern backend; do
+        if [[ "$backend" == lambda:* ]]; then
+            backend="$backend ($(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' \
+                "$WORK/lambda-urls.json" "${backend#lambda:}"))"
+        fi
+        note "  $pattern -> $backend"
+    done <<<"$SITE_API"
+    if [ "$SITE_API_LAMBDA" = yes ]; then
+        note "A Lambda function URL needs auth type AWS_IAM and a resource policy that lets"
+        note "cloudfront.amazonaws.com call it (lambda:InvokeFunctionUrl and lambda:InvokeFunction)"
+        if [ -n "$1" ]; then
+            note "with AWS:SourceArn arn:aws:cloudfront::$AWS_ACCOUNT:distribution/$1."
+        else
+            note "with AWS:SourceArn = this distribution's ARN (printed once it exists)."
+        fi
+        note "A POST or PUT through CloudFront must carry an x-amz-content-sha256 header (the"
+        note "body's SHA-256, hex): CloudFront does not sign the body for Lambda."
+    fi
+    if [ "$SITE_SPA" = yes ]; then
+        warn "spa = yes also applies to the api routes: their 403 and 404 answers become /index.html, status 200."
+    elif [ -n "$SITE_ERROR_PAGE" ]; then
+        warn "error_page also applies to the api routes: their 404 answers become $SITE_ERROR_PAGE."
+    fi
+}
+api_notes "$STACK_DISTRIBUTION"
 
 if $STACK_CHANGES; then
     step "Planned changes to $STACK"
@@ -320,3 +383,8 @@ note "  Bucket:        $(stack_output BucketName)"
 note "  Distribution:  $DIST_ID ($DIST_DOMAIN)"
 note ""
 note "Publish a build:  $AWS_TOOLS_DIR/publish-web.sh $SITE_PROJECT $SITE_ENV <build-dir>"
+if $NEW_STACK && [ "$SITE_API_LAMBDA" = yes ]; then
+    note ""
+    note "Let CloudFront call the api's Lambda function URLs: their resource policy needs"
+    note "AWS:SourceArn arn:aws:cloudfront::$AWS_ACCOUNT:distribution/$DIST_ID."
+fi

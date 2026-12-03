@@ -24,7 +24,8 @@ the project (build flags, version bump, extra files) and then calls
 
 ## Requirements
 
-- AWS CLI v2, logged in (`aws login`) to the account in `sites.ini`
+- AWS CLI v2, logged in (`aws login`) to the account in `sites.ini`. For a
+  site with `lambda:` api routes, the login also needs `lambda:GetFunctionUrlConfig`.
 - `python3` (3.9 or later; standard library only)
 - `jq`, for `enable-compression.sh` only
 - `dig` (part of macOS), to find who hosts a domain's DNS
@@ -45,6 +46,7 @@ subpaths = admin29
 | Setting | Meaning |
 | --- | --- |
 | `[global] account` | The AWS account the sites live in. Every script refuses to run with credentials for another one. |
+| `[global] error_page` | The `error_page` for every site that doesn't set its own (spa sites excepted). |
 | `domain` | Required. The site's main hostname. |
 | `aliases` | More hostnames for the same site, e.g. `www.<domain>`. |
 | `bucket` | Required. The S3 bucket that holds the files. No dots. |
@@ -52,6 +54,8 @@ subpaths = admin29
 | `subpaths` | Apps deployed on their own under `/<path>/`, e.g. an admin portal. A publish to the root never deletes them. `setup-web.sh` gives each one a cache behavior that serves `/<path>/index.html` for `/<path>` and `/<path>/`. |
 | `spa` | `yes` serves `/index.html` for paths with no file, for apps with path-based routes. Default `no`. Flutter's default hash URLs don't need it. |
 | `directory_index` | `yes` for sites built as `<path>/index.html` (Astro's `build.format: 'directory'`, Hugo, Jekyll): `/a/` serves `/a/index.html`, and `/a` (no `.` in the last segment) redirects with a 301 to `/a/`, keeping the query string. Can't be combined with `spa`. Default `no`. |
+| `error_page` | A file path from the site root, like `/404.html`. CloudFront answers 404 with that file from the bucket (keeping status 404) instead of S3's XML error. Applies to the whole distribution, subpaths and `api` routes included. Can't be combined with `spa`. `none` turns off a `[global] error_page` default. Default: none. |
+| `api` | Paths served by a backend instead of the bucket, one `<pattern> <backend>` per line (indent the following lines). The backend is `lambda:<region>:<function>` or `https://<host>`. See [API routes](#api-routes). |
 | `security_headers` | CloudFront's managed security headers (HSTS, nosniff, same-origin framing, referrer policy). Default `yes`. |
 | `certificate` | An ACM certificate ARN in us-east-1. Default: `setup-web.sh` finds or requests one. |
 | `dns` | Where `setup-web.sh` puts the DNS records: `auto` (default; from the zone's nameservers), `cloudflare`, `route53`, or `manual` (printed for you to add). |
@@ -108,6 +112,78 @@ The stack `web-<project>-<env>` holds:
   behavior (viewer request) that adds `index.html` to paths ending in `/` and
   redirects extensionless paths to the slash URL. Subpath behaviors keep their
   own function instead.
+- **For `error_page`:** a custom error response on the distribution that
+  answers 404 with that page (status 404, cached for 10 seconds), so a missing
+  path shows the site's own page rather than S3's XML error. A 403 is passed
+  through as is: with `s3:ListBucket` allowed, S3 only answers 403 when
+  something is misconfigured.
+- **For `api`:** an origin per backend and an uncached cache behavior per path
+  pattern, and, if a backend is a Lambda function URL, an origin access control
+  of type `lambda` ([API routes](#api-routes)).
+
+### API routes
+
+A site can send some paths to a backend on the same hostname, so its pages
+call their API without CORS:
+
+```ini
+[vaelko-comply.prod]
+domain = comply.vaelko.com
+bucket = vaelko-comply
+api = /api/*   lambda:ca-central-1:vaelko-comply-waitlist
+      /hooks/* https://<id>.execute-api.ca-central-1.amazonaws.com
+```
+
+- A pattern is path segments ending in `/*` (`/api/*`, `/api/v2/*`). It
+  doesn't match the bare `/api`. More specific patterns go first, whatever the
+  order in `sites.ini`. A pattern can't be inside one of the site's `subpaths`.
+- The backend is one of:
+  - `lambda:<region>:<function>`: a Lambda function's URL. `setup-web.sh` looks
+    it up on every run (`--plan` too), so the function and its URL must exist
+    first, and a URL that was deleted and recreated is picked up by running it
+    again. It stops if there is none, and warns if its auth type isn't `AWS_IAM`.
+  - `https://<host>`, optionally with a path that CloudFront puts in front of
+    the request path (an origin path, e.g. an API Gateway stage). A Lambda
+    function URL can be given this way too.
+
+  The backend sees the full path: `/api/waitlist`, not `/waitlist`.
+- Every route works the same way, with nothing to tune: HTTPS only (no
+  redirect, which would lose a POST), all methods, not cached
+  (`CachingDisabled`), the viewer's headers, cookies and query string passed
+  on except `Host` (`AllViewerExceptHostHeader`; the backend gets its own
+  hostname), the site's security headers, no CloudFront function, no
+  compression.
+- **Lambda function URLs** (`lambda:` backends and `*.lambda-url.<region>.on.aws`) are called through
+  an origin access control of type `lambda`, which signs every request, so the
+  function URL can use auth type `AWS_IAM` and be reachable only through the
+  site. The function, its URL and its resource policy belong to the project.
+  The policy must let `cloudfront.amazonaws.com` call `lambda:InvokeFunctionUrl`
+  and `lambda:InvokeFunction` with `AWS:SourceArn` set to the distribution's
+  ARN, which `setup-web.sh` prints. CloudFront doesn't sign request bodies for
+  Lambda, so a POST or PUT must carry an `x-amz-content-sha256` header with
+  the body's SHA-256 (hex), computed by the page:
+
+  ```js
+  const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body)))]
+    .map((b) => b.toString(16).padStart(2, '0')).join('');
+  fetch('/api/waitlist', { method: 'POST', body, headers: { 'content-type': 'application/json', 'x-amz-content-sha256': hash } });
+  ```
+
+  A missing or wrong hash, or a missing permission, comes back as a 403 from
+  Lambda.
+- **Order, for a new site.** The function's permission names the distribution,
+  and the distribution names the function's URL, so the first setup takes two
+  passes: run `setup-web.sh` without the `api` line, let the project create the
+  function, its URL and its permission, then add the `api` line and run
+  `setup-web.sh` again. Deploying new function code needs neither again: the
+  URL stays the same until it is deleted.
+- **Error pages reach the API too.** CloudFront's custom error responses cover
+  the whole distribution, not single paths. With `error_page`, a 404 from the
+  backend becomes the site's 404 page (status 404, HTML), and a GET's 404 may
+  be cached for 10 seconds. With `spa`, a backend's 403 or 404 becomes
+  `/index.html` with status 200. `setup-web.sh` warns about both. An API that
+  answers 404 on purpose should go on a site without them, or report "not
+  found" another way.
 
 ### The certificate
 
@@ -173,8 +249,8 @@ rule is gone.
 which is the difference between `sites.ini` and the stack. It shows the change
 set, and applies it only after you confirm (`--yes` skips the question,
 `--plan` stops before it). A resource that would be deleted and recreated is
-called out in yellow. To add a hostname, a subpath, `spa` or `directory_index`, edit `sites.ini`
-and run it again. Don't edit the stack's resources in the console: the next
+called out in yellow. To add a hostname, a subpath, `spa`, `directory_index`
+or an `api` route, edit `sites.ini` and run it again. Don't edit the stack's resources in the console: the next
 run puts them back as `sites.ini` describes them.
 
 Before creating anything it refuses if a hostname is already on another

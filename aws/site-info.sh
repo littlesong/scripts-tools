@@ -30,6 +30,16 @@ case "${3:-}" in
         note "subpaths      ${SITE_SUBPATHS:-(none)}"
         note "spa           $SITE_SPA"
         note "dir index     $SITE_DIRECTORY_INDEX"
+        note "error page    ${SITE_ERROR_PAGE:-(none)}"
+        if [ -n "$SITE_API" ]; then
+            first=true
+            while IFS= read -r route; do
+                if $first; then note "api           $route"; first=false
+                else note "              $route"; fi
+            done <<<"$SITE_API"
+        else
+            note "api           (none)"
+        fi
         note "stack         $SITE_STACK"
         note "legacy        $SITE_LEGACY"
         note "account       ${SITE_ACCOUNT:-(any)}"

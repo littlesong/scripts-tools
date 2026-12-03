@@ -93,6 +93,10 @@ fi
 BUILD="${ARGS[2]%/}"
 [ -d "$BUILD" ] || die "Build folder $BUILD not found."
 [ -f "$BUILD/index.html" ] || die "$BUILD has no index.html. Is it the build output?"
+if [ -z "$PREFIX" ] && [ -n "$SITE_ERROR_PAGE" ] && [ ! -f "$BUILD$SITE_ERROR_PAGE" ]; then
+    warn "$BUILD has no ${SITE_ERROR_PAGE#/}, the site's error_page: missing paths will get" \
+         "CloudFront's own error instead."
+fi
 
 for i in ${IMMUTABLE[@]+"${!IMMUTABLE[@]}"}; do
     d="${IMMUTABLE[$i]%/}"
